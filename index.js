@@ -815,18 +815,61 @@ let db,
   paymentsCollection,
   wishlistCollection;
 
-async function connectDB() {
-  if (!db) {
-    await client.connect();
-    db = client.db("bookCourierDB");
-    usersCollection = db.collection("users");
-    booksCollection = db.collection("books");
-    ordersCollection = db.collection("orders");
-    paymentsCollection = db.collection("payments");
-    wishlistCollection = db.collection("wishlist");
-    console.log("✅ MongoDB Connected!");
+// Index creation must never stop the server (e.g. old duplicate data), so
+// each one is tried on its own and only logged on failure.
+async function ensureIndexes() {
+  const indexes = [
+    [paymentsCollection, { transactionId: 1 }, { unique: true }],
+    [usersCollection, { email: 1 }, { unique: true }],
+    [wishlistCollection, { userEmail: 1, bookId: 1 }, { unique: true }],
+    [ordersCollection, { userEmail: 1, orderDate: -1 }, {}],
+    [ordersCollection, { librarianEmail: 1, orderDate: -1 }, {}],
+    [booksCollection, { status: 1, createdAt: -1 }, {}],
+    [booksCollection, { addedBy: 1 }, {}],
+  ];
+  for (const [collection, keys, options] of indexes) {
+    try {
+      await collection.createIndex(keys, options);
+    } catch (err) {
+      console.error(
+        `Index ${collection.collectionName} ${JSON.stringify(keys)} failed:`,
+        err.message
+      );
+    }
   }
 }
+
+// One shared connection promise, so parallel requests on a cold start
+// do not each try to connect.
+let connectPromise;
+function connectDB() {
+  if (!connectPromise) {
+    connectPromise = (async () => {
+      await client.connect();
+      db = client.db("bookCourierDB");
+      usersCollection = db.collection("users");
+      booksCollection = db.collection("books");
+      ordersCollection = db.collection("orders");
+      paymentsCollection = db.collection("payments");
+      wishlistCollection = db.collection("wishlist");
+      console.log("✅ MongoDB Connected!");
+      await ensureIndexes();
+    })().catch((err) => {
+      connectPromise = null; // allow a retry on the next request
+      throw err;
+    });
+  }
+  return connectPromise;
+}
+
+// ------------------ Helpers ------------------
+// ObjectId.isValid() also accepts any 12-character string, so check the
+// 24-hex-character form the client actually sends.
+const isValidId = (id) => typeof id === "string" && /^[a-f\d]{24}$/i.test(id);
+
+const escapeRegex = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+const ALLOWED_ROLES = ["user", "librarian", "admin"];
 
 // ------------------ JWT Middleware ------------------
 const verifyJWT = async (req, res, next) => {
@@ -863,6 +906,13 @@ const verifyLibrarian = async (req, res, next) => {
 
 // ------------------ ROUTES ------------------
 
+// Every route with an `:id` in the URL gets a 400 for a malformed id,
+// instead of a 500 from `new ObjectId(...)`.
+app.param("id", (req, res, next, id) => {
+  if (!isValidId(id)) return res.status(400).send({ message: "Invalid id" });
+  next();
+});
+
 // Ping
 app.get("/", (req, res) => res.send("Book Courier Server is Running"));
 
@@ -871,17 +921,27 @@ app.get("/", (req, res) => res.send("Book Courier Server is Running"));
 // Create/Update User
 app.post("/users", async (req, res) => {
   await connectDB();
-  const user = req.body;
+  const { _id, role, createdAt, ...user } = req.body || {};
+  if (typeof user.email !== "string" || !user.email.trim())
+    return res.status(400).send({ message: "Email is required" });
+
   const existing = await usersCollection.findOne({ email: user.email });
   if (existing)
     return res.send({ message: "User already exists", insertedId: null });
 
-  const result = await usersCollection.insertOne({
-    ...user,
-    role: "user",
-    createdAt: new Date(),
-  });
-  res.send(result);
+  try {
+    const result = await usersCollection.insertOne({
+      ...user,
+      role: "user",
+      createdAt: new Date(),
+    });
+    res.send(result);
+  } catch (err) {
+    // Two sign-up requests at the same moment: the unique index stops the second
+    if (err.code === 11000)
+      return res.send({ message: "User already exists", insertedId: null });
+    throw err;
+  }
 });
 
 // Get User Role
@@ -919,7 +979,11 @@ app.get("/users", verifyJWT, verifyAdmin, async (req, res) => {
 // Update Role (Admin)
 app.patch("/users/:id/role", verifyJWT, verifyAdmin, async (req, res) => {
   await connectDB();
-  const { role } = req.body;
+  const { role } = req.body || {};
+  if (!ALLOWED_ROLES.includes(role))
+    return res
+      .status(400)
+      .send({ message: `Role must be one of: ${ALLOWED_ROLES.join(", ")}` });
   const result = await usersCollection.updateOne(
     { _id: new ObjectId(req.params.id) },
     { $set: { role } }
@@ -933,17 +997,47 @@ app.patch("/users/:id/role", verifyJWT, verifyAdmin, async (req, res) => {
 app.get("/books", async (req, res) => {
   await connectDB();
   try {
-    const { search, sort } = req.query;
+    const { search, sort, page, limit } = req.query;
     let query = { status: "published" };
-    if (search) query.title = { $regex: search, $options: "i" };
+    if (typeof search === "string" && search.trim()) {
+      // Escape the text so it is matched literally, not run as a regex
+      const safeSearch = escapeRegex(search.trim().slice(0, 100));
+      query.title = { $regex: safeSearch, $options: "i" };
+    }
     let sortOption = {};
     if (sort === "price_asc") sortOption = { price: 1 };
     if (sort === "price_desc") sortOption = { price: -1 };
     if (sort === "newest") sortOption = { createdAt: -1 };
 
-    const books = await booksCollection.find(query).sort(sortOption).toArray();
-    res.send(books);
+    // Without ?page= the response stays a plain array, as before
+    if (page === undefined) {
+      const books = await booksCollection
+        .find(query)
+        .sort(sortOption)
+        .toArray();
+      return res.send(books);
+    }
+
+    const pageNum = Math.max(1, parseInt(page, 10) || 1);
+    const limitNum = Math.min(50, Math.max(1, parseInt(limit, 10) || 12));
+    const [books, total] = await Promise.all([
+      booksCollection
+        .find(query)
+        .sort(sortOption)
+        .skip((pageNum - 1) * limitNum)
+        .limit(limitNum)
+        .toArray(),
+      booksCollection.countDocuments(query),
+    ]);
+    res.send({
+      books,
+      total,
+      page: pageNum,
+      limit: limitNum,
+      totalPages: Math.ceil(total / limitNum),
+    });
   } catch (err) {
+    console.error("Get books error:", err);
     res.status(500).send({ message: "Failed to fetch books" });
   }
 });
@@ -980,8 +1074,6 @@ app.get("/books/:id", async (req, res) => {
   await connectDB();
   try {
     const { id } = req.params;
-    if (!ObjectId.isValid(id))
-      return res.status(400).send({ message: "Invalid book id" });
     const book = await booksCollection.findOne({ _id: new ObjectId(id) });
     if (!book) return res.status(404).send({ message: "Book not found" });
     res.send(book);
@@ -1028,8 +1120,6 @@ app.post("/books", verifyJWT, verifyLibrarian, async (req, res) => {
 app.patch("/books/:id", verifyJWT, verifyLibrarian, async (req, res) => {
   await connectDB();
   const id = req.params.id;
-  if (!ObjectId.isValid(id))
-    return res.status(400).send({ message: "Invalid book id" });
   const book = await booksCollection.findOne({ _id: new ObjectId(id) });
   if (!book) return res.status(404).send({ message: "Book not found" });
   if (book.addedBy !== req.tokenEmail)
@@ -1067,8 +1157,6 @@ app.get("/my-books", verifyJWT, verifyLibrarian, async (req, res) => {
 app.delete("/books/:id", verifyJWT, verifyAdmin, async (req, res) => {
   await connectDB();
   const id = req.params.id;
-  if (!ObjectId.isValid(id))
-    return res.status(400).send({ message: "Invalid book id" });
   const result = await booksCollection.deleteOne({ _id: new ObjectId(id) });
   // Only remove unpaid orders; paid orders are financial records and stay.
   // Each order already keeps its own copy of the title, image and price.
@@ -1083,7 +1171,9 @@ app.delete("/books/:id", verifyJWT, verifyAdmin, async (req, res) => {
 app.patch("/books/:id/status", verifyJWT, verifyAdmin, async (req, res) => {
   await connectDB();
   const id = req.params.id;
-  const { isPublished } = req.body;
+  const { isPublished } = req.body || {};
+  if (typeof isPublished !== "boolean")
+    return res.status(400).send({ message: "isPublished must be true or false" });
   const result = await booksCollection.updateOne(
     { _id: new ObjectId(id) },
     {
@@ -1099,13 +1189,27 @@ app.patch("/books/:id/status", verifyJWT, verifyAdmin, async (req, res) => {
 // ------------------ Orders ------------------
 app.post("/orders", verifyJWT, async (req, res) => {
   await connectDB();
-  const order = req.body;
+  // Fields the server sets itself are dropped from the client's body
+  const {
+    _id,
+    transactionId,
+    paidAt,
+    updatedAt,
+    ...order
+  } = req.body || {};
+  if (!isValidId(order.bookId))
+    return res.status(400).send({ message: "Invalid book id" });
+
   const book = await booksCollection.findOne({
     _id: new ObjectId(order.bookId),
   });
+  if (!book) return res.status(404).send({ message: "Book not found" });
+  if (book.status !== "published")
+    return res.status(400).send({ message: "This book is not available" });
 
   const result = await ordersCollection.insertOne({
     ...order,
+    bookId: order.bookId,
     userEmail: req.tokenEmail,
     librarianEmail: book.addedBy,
     bookTitle: book.title,
@@ -1209,19 +1313,28 @@ app.patch(
 // ------------------ Wishlist ------------------
 app.post("/wishlist", verifyJWT, async (req, res) => {
   await connectDB();
-  const { bookId } = req.body;
+  const { bookId } = req.body || {};
+  if (!isValidId(bookId))
+    return res.status(400).send({ message: "Invalid book id" });
   const existing = await wishlistCollection.findOne({
     userEmail: req.tokenEmail,
     bookId,
   });
   if (existing) return res.send({ message: "Already in wishlist" });
 
-  const result = await wishlistCollection.insertOne({
-    userEmail: req.tokenEmail,
-    bookId,
-    addedAt: new Date(),
-  });
-  res.send({ success: true, result });
+  try {
+    const result = await wishlistCollection.insertOne({
+      userEmail: req.tokenEmail,
+      bookId,
+      addedAt: new Date(),
+    });
+    res.send({ success: true, result });
+  } catch (err) {
+    // Double click: the unique index stops the second insert
+    if (err.code === 11000)
+      return res.send({ message: "Already in wishlist" });
+    throw err;
+  }
 });
 
 app.get("/my-wishlist", verifyJWT, async (req, res) => {
@@ -1229,7 +1342,10 @@ app.get("/my-wishlist", verifyJWT, async (req, res) => {
   const wishlist = await wishlistCollection
     .find({ userEmail: req.tokenEmail })
     .toArray();
-  const bookIds = wishlist.map((item) => new ObjectId(item.bookId));
+  // Skip any old entry with a malformed id instead of failing the whole list
+  const bookIds = wishlist
+    .filter((item) => isValidId(item.bookId))
+    .map((item) => new ObjectId(item.bookId));
   const books = await booksCollection.find({ _id: { $in: bookIds } }).toArray();
   res.send({ success: true, books });
 });
@@ -1247,9 +1363,18 @@ app.delete("/wishlist/:bookId", verifyJWT, async (req, res) => {
 app.post("/books/:id/review", verifyJWT, async (req, res) => {
   await connectDB();
   const bookId = req.params.id;
-  const { rating, review } = req.body;
-  if (!rating || rating < 1 || rating > 5)
-    return res.status(400).send({ message: "Rating must be 1-5" });
+  const { review } = req.body || {};
+  const rating = Number(req.body?.rating);
+  if (!Number.isInteger(rating) || rating < 1 || rating > 5)
+    return res
+      .status(400)
+      .send({ message: "Rating must be a whole number from 1 to 5" });
+  if (review !== undefined && typeof review !== "string")
+    return res.status(400).send({ message: "Review must be text" });
+  if (typeof review === "string" && review.length > 2000)
+    return res
+      .status(400)
+      .send({ message: "Review is too long (max 2000 characters)" });
 
   const order = await ordersCollection.findOne({
     bookId,
@@ -1261,26 +1386,28 @@ app.post("/books/:id/review", verifyJWT, async (req, res) => {
       .status(403)
       .send({ message: "Only delivered orders can be reviewed" });
 
-  const alreadyReviewed = await booksCollection.findOne({
-    _id: new ObjectId(bookId),
-    "ratings.userEmail": req.tokenEmail,
-  });
-  if (alreadyReviewed)
-    return res.status(400).send({ message: "Already reviewed" });
-
+  // The "not reviewed yet" check is part of the update itself, so two
+  // requests at the same moment cannot both add a review.
   const result = await booksCollection.updateOne(
-    { _id: new ObjectId(bookId) },
+    { _id: new ObjectId(bookId), "ratings.userEmail": { $ne: req.tokenEmail } },
     {
       $push: {
         ratings: {
           userEmail: req.tokenEmail,
           rating,
-          review,
+          review: review?.trim() || "",
           date: new Date(),
         },
       },
     }
   );
+  if (result.matchedCount === 0) {
+    const exists = await booksCollection.findOne({
+      _id: new ObjectId(bookId),
+    });
+    if (!exists) return res.status(404).send({ message: "Book not found" });
+    return res.status(400).send({ message: "Already reviewed" });
+  }
   res.send(result);
 });
 
@@ -1290,7 +1417,8 @@ app.get("/books/:id/reviews", async (req, res) => {
     { _id: new ObjectId(req.params.id) },
     { projection: { ratings: 1 } }
   );
-  res.send(book?.ratings || []);
+  if (!book) return res.status(404).send({ message: "Book not found" });
+  res.send(book.ratings || []);
 });
 
 // ------------------ Payments ------------------
@@ -1340,13 +1468,17 @@ app.post("/create-checkout-session", verifyJWT, async (req, res) => {
 
 app.post("/verify-payment", verifyJWT, async (req, res) => {
   await connectDB();
-  const { sessionId } = req.body;
+  const { sessionId } = req.body || {};
+  if (typeof sessionId !== "string" || !sessionId)
+    return res.status(400).send({ message: "sessionId is required" });
   const session = await stripe.checkout.sessions.retrieve(sessionId);
   if (session.payment_status !== "paid")
     return res.status(400).send({ message: "Payment not completed" });
 
-  const orderId = session.metadata.orderId;
+  const orderId = session.metadata?.orderId;
   const transactionId = session.payment_intent;
+  if (!isValidId(orderId))
+    return res.status(400).send({ message: "Invalid order in payment session" });
 
   const order = await ordersCollection.findOne({ _id: new ObjectId(orderId) });
   if (!order) return res.status(404).send({ message: "Order not found" });
@@ -1356,16 +1488,23 @@ app.post("/verify-payment", verifyJWT, async (req, res) => {
   const existingPayment = await paymentsCollection.findOne({ transactionId });
   if (existingPayment) return res.send({ message: "Payment already verified" });
 
-  await paymentsCollection.insertOne({
-    orderId,
-    transactionId,
-    amount: session.amount_total / 100,
-    currency: session.currency,
-    customerEmail: order.userEmail,
-    paymentMethod: session.payment_method_types[0],
-    paymentStatus: "paid",
-    createdAt: new Date(),
-  });
+  try {
+    await paymentsCollection.insertOne({
+      orderId,
+      transactionId,
+      amount: session.amount_total / 100,
+      currency: session.currency,
+      customerEmail: order.userEmail,
+      paymentMethod: session.payment_method_types?.[0],
+      paymentStatus: "paid",
+      createdAt: new Date(),
+    });
+  } catch (err) {
+    // Same payment verified twice at once: the unique index stops the second
+    if (err.code === 11000)
+      return res.send({ message: "Payment already verified" });
+    throw err;
+  }
 
   await ordersCollection.updateOne(
     { _id: new ObjectId(orderId) },
@@ -1389,6 +1528,24 @@ app.get("/my-payments", verifyJWT, async (req, res) => {
     .sort({ createdAt: -1 })
     .toArray();
   res.send(payments);
+});
+
+// ------------------ Not found & errors ------------------
+app.use((req, res) => {
+  res.status(404).send({ message: "Route not found" });
+});
+
+// Express 5 sends errors from async routes here, so a route without its own
+// try/catch still answers with JSON instead of an HTML error page.
+// eslint-disable-next-line no-unused-vars
+app.use((err, req, res, next) => {
+  console.error(`${req.method} ${req.originalUrl} error:`, err);
+  if (res.headersSent) return;
+  if (err.type === "entity.parse.failed")
+    return res.status(400).send({ message: "Invalid JSON body" });
+  if (err.type === "StripeInvalidRequestError")
+    return res.status(400).send({ message: "Invalid payment request" });
+  res.status(500).send({ message: "Something went wrong" });
 });
 
 // ------------------ Export ------------------
