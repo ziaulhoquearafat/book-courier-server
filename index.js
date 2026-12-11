@@ -990,13 +990,34 @@ app.get("/books/:id", async (req, res) => {
   }
 });
 
-// Add Book (Librarian)
+// Fields a librarian must never set directly through the request body
+const PROTECTED_BOOK_FIELDS = [
+  "_id",
+  "addedBy",
+  "ratings",
+  "status",
+  "createdAt",
+  "updatedAt",
+];
+
+const pickEditableBookFields = (body = {}) => {
+  const fields = {};
+  for (const [key, value] of Object.entries(body)) {
+    if (PROTECTED_BOOK_FIELDS.includes(key)) continue;
+    if (key.startsWith("$") || key.includes(".")) continue;
+    fields[key] = value;
+  }
+  return fields;
+};
+
+// Add Book (Librarian) - always starts unpublished, admin publishes it
 app.post("/books", verifyJWT, verifyLibrarian, async (req, res) => {
   await connectDB();
-  const book = req.body;
+  const book = pickEditableBookFields(req.body);
   const result = await booksCollection.insertOne({
     ...book,
     addedBy: req.tokenEmail,
+    status: "unpublished",
     ratings: [],
     createdAt: new Date(),
   });
@@ -1007,6 +1028,8 @@ app.post("/books", verifyJWT, verifyLibrarian, async (req, res) => {
 app.patch("/books/:id", verifyJWT, verifyLibrarian, async (req, res) => {
   await connectDB();
   const id = req.params.id;
+  if (!ObjectId.isValid(id))
+    return res.status(400).send({ message: "Invalid book id" });
   const book = await booksCollection.findOne({ _id: new ObjectId(id) });
   if (!book) return res.status(404).send({ message: "Book not found" });
   if (book.addedBy !== req.tokenEmail)
@@ -1014,7 +1037,16 @@ app.patch("/books/:id", verifyJWT, verifyLibrarian, async (req, res) => {
       .status(403)
       .send({ message: "You can only edit your own books!" });
 
-  const updates = { ...req.body, updatedAt: new Date() };
+  const updates = { ...pickEditableBookFields(req.body), updatedAt: new Date() };
+
+  // A librarian may hide (unpublish) their own book, but only an admin can publish
+  if (req.body?.status !== undefined) {
+    if (req.body.status !== "unpublished")
+      return res
+        .status(403)
+        .send({ message: "Only an admin can publish a book" });
+    updates.status = "unpublished";
+  }
   const result = await booksCollection.updateOne(
     { _id: new ObjectId(id) },
     { $set: updates }
@@ -1035,8 +1067,15 @@ app.get("/my-books", verifyJWT, verifyLibrarian, async (req, res) => {
 app.delete("/books/:id", verifyJWT, verifyAdmin, async (req, res) => {
   await connectDB();
   const id = req.params.id;
+  if (!ObjectId.isValid(id))
+    return res.status(400).send({ message: "Invalid book id" });
   const result = await booksCollection.deleteOne({ _id: new ObjectId(id) });
-  await ordersCollection.deleteMany({ bookId: id });
+  // Only remove unpaid orders; paid orders are financial records and stay.
+  // Each order already keeps its own copy of the title, image and price.
+  await ordersCollection.deleteMany({
+    bookId: id,
+    paymentStatus: { $ne: "paid" },
+  });
   res.send(result);
 });
 
@@ -1257,15 +1296,35 @@ app.get("/books/:id/reviews", async (req, res) => {
 // ------------------ Payments ------------------
 app.post("/create-checkout-session", verifyJWT, async (req, res) => {
   await connectDB();
-  const order = req.body;
+  // Only the order id is taken from the client; price, title etc. come from the DB
+  const orderId = String(req.body?.orderId || req.body?._id || "");
+  if (!ObjectId.isValid(orderId))
+    return res.status(400).send({ message: "Invalid order id" });
+
+  const order = await ordersCollection.findOne({ _id: new ObjectId(orderId) });
+  if (!order) return res.status(404).send({ message: "Order not found" });
+  if (order.userEmail !== req.tokenEmail)
+    return res.status(403).send({ message: "Forbidden" });
+  if (order.paymentStatus === "paid")
+    return res.status(400).send({ message: "Order is already paid" });
+  if (order.orderStatus === "cancelled")
+    return res.status(400).send({ message: "Cannot pay for a cancelled order" });
+
+  const unitAmount = Math.round(Number(order.price) * 100);
+  if (!Number.isFinite(unitAmount) || unitAmount <= 0)
+    return res.status(400).send({ message: "Invalid order price" });
+
   const session = await stripe.checkout.sessions.create({
     payment_method_types: ["card"],
     line_items: [
       {
         price_data: {
           currency: "usd",
-          product_data: { name: order.bookTitle, images: [order.bookImage] },
-          unit_amount: order.price * 100,
+          product_data: {
+            name: order.bookTitle,
+            ...(order.bookImage && { images: [order.bookImage] }),
+          },
+          unit_amount: unitAmount,
         },
         quantity: 1,
       },
@@ -1291,6 +1350,8 @@ app.post("/verify-payment", verifyJWT, async (req, res) => {
 
   const order = await ordersCollection.findOne({ _id: new ObjectId(orderId) });
   if (!order) return res.status(404).send({ message: "Order not found" });
+  if (order.userEmail !== req.tokenEmail)
+    return res.status(403).send({ message: "Forbidden" });
 
   const existingPayment = await paymentsCollection.findOne({ transactionId });
   if (existingPayment) return res.send({ message: "Payment already verified" });
@@ -1310,8 +1371,8 @@ app.post("/verify-payment", verifyJWT, async (req, res) => {
     { _id: new ObjectId(orderId) },
     {
       $set: {
+        // orderStatus is left as is: the librarian still ships and delivers it
         paymentStatus: "paid",
-        orderStatus: "delivered",
         transactionId,
         paidAt: new Date(),
       },
@@ -1332,3 +1393,10 @@ app.get("/my-payments", verifyJWT, async (req, res) => {
 
 // ------------------ Export ------------------
 module.exports = app;
+
+// Run a normal server locally (`npm start` / `npm run dev`).
+// On Vercel the file is imported, so this block does not run there.
+if (require.main === module) {
+  const port = process.env.PORT || 3000;
+  app.listen(port, () => console.log(`Server is running on port ${port}`));
+}
