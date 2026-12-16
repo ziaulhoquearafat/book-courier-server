@@ -40,3 +40,10 @@ export const pickEditableBookFields = (
   }
   return fields;
 };
+
+// The client reads `isPublished` (e.g. the admin's Manage Books page), while
+// the database stores `status`. Every book the API returns gets both.
+export const toBookResponse = <T extends { status?: string }>(book: T) => ({
+  ...book,
+  isPublished: book.status === "published",
+});

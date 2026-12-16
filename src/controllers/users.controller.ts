@@ -6,13 +6,17 @@ import { ALLOWED_ROLES, isDuplicateKeyError, isRole } from "../utils/helpers";
 // POST /users - create the user on first sign-up / login
 export const createUser = async (req: Request, res: Response) => {
   const { users } = await connectDB();
-  const { _id, role, createdAt, ...user } = req.body || {};
+  const { _id, role, createdAt, photo, ...user } = req.body || {};
   if (typeof user.email !== "string" || !user.email.trim())
     return res.status(400).send({ message: "Email is required" });
 
   const existing = await users.findOne({ email: user.email });
   if (existing)
     return res.send({ message: "User already exists", insertedId: null });
+
+  // Google login sends the picture as `photo`, the other forms as `image`;
+  // it is always stored as `image`
+  if (user.image === undefined && typeof photo === "string") user.image = photo;
 
   try {
     const result = await users.insertOne({

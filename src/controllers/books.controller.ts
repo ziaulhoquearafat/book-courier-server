@@ -2,7 +2,7 @@ import type { Request, Response } from "express";
 import { ObjectId, type Sort } from "mongodb";
 import { connectDB } from "../config/db";
 import type { Book } from "../types/models";
-import { escapeRegex, pickEditableBookFields } from "../utils/helpers";
+import { escapeRegex, pickEditableBookFields, toBookResponse } from "../utils/helpers";
 
 // GET /books - published books, with search, sort and optional pagination
 export const getPublishedBooks = async (req: Request, res: Response) => {
@@ -23,7 +23,7 @@ export const getPublishedBooks = async (req: Request, res: Response) => {
     // Without ?page= the response stays a plain array, as before
     if (page === undefined) {
       const list = await books.find(query).sort(sortOption).toArray();
-      return res.send(list);
+      return res.send(list.map(toBookResponse));
     }
 
     const pageNum = Math.max(1, parseInt(String(page), 10) || 1);
@@ -38,7 +38,7 @@ export const getPublishedBooks = async (req: Request, res: Response) => {
       books.countDocuments(query),
     ]);
     res.send({
-      books: list,
+      books: list.map(toBookResponse),
       total,
       page: pageNum,
       limit: limitNum,
@@ -59,7 +59,7 @@ export const getLatestBooks = async (req: Request, res: Response) => {
       .sort({ createdAt: -1 })
       .limit(8)
       .toArray();
-    res.send(list);
+    res.send(list.map(toBookResponse));
   } catch (err) {
     res.status(500).send({ message: "Failed to fetch latest books" });
   }
@@ -70,7 +70,7 @@ export const getAllBooks = async (req: Request, res: Response) => {
   const { books } = await connectDB();
   try {
     const list = await books.find().toArray();
-    res.send(list);
+    res.send(list.map(toBookResponse));
   } catch (error) {
     console.error("Get all books error:", error);
     res.status(500).send({ message: "Failed to fetch all books" });
@@ -84,7 +84,7 @@ export const getBookById = async (req: Request, res: Response) => {
     const id = req.params.id as string;
     const book = await books.findOne({ _id: new ObjectId(id) });
     if (!book) return res.status(404).send({ message: "Book not found" });
-    res.send(book);
+    res.send(toBookResponse(book));
   } catch (err) {
     res.status(500).send({ message: "Failed to fetch book" });
   }
@@ -142,7 +142,7 @@ export const updateBook = async (req: Request, res: Response) => {
 export const getMyBooks = async (req: Request, res: Response) => {
   const { books } = await connectDB();
   const list = await books.find({ addedBy: req.tokenEmail }).toArray();
-  res.send(list);
+  res.send(list.map(toBookResponse));
 };
 
 // DELETE /books/:id (admin)

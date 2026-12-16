@@ -1,7 +1,7 @@
 import type { Request, Response } from "express";
 import { ObjectId } from "mongodb";
 import { connectDB } from "../config/db";
-import { isDuplicateKeyError, isValidId } from "../utils/helpers";
+import { isDuplicateKeyError, isValidId, toBookResponse } from "../utils/helpers";
 
 // POST /wishlist
 export const addToWishlist = async (req: Request, res: Response) => {
@@ -37,7 +37,7 @@ export const getMyWishlist = async (req: Request, res: Response) => {
     .filter((item) => isValidId(item.bookId))
     .map((item) => new ObjectId(item.bookId));
   const list = await books.find({ _id: { $in: bookIds } }).toArray();
-  res.send({ success: true, books: list });
+  res.send({ success: true, books: list.map(toBookResponse) });
 };
 
 // DELETE /wishlist/:bookId

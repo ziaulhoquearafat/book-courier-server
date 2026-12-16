@@ -43,7 +43,7 @@ export interface Book {
 }
 
 export type OrderStatus = "pending" | "shipped" | "delivered" | "cancelled";
-export type PaymentStatus = "unpaid" | "paid";
+export type PaymentStatus = "unpaid" | "paid" | "refunded";
 
 export interface Order {
   _id?: ObjectId;
@@ -58,6 +58,10 @@ export interface Order {
   orderDate: Date;
   transactionId?: string;
   paidAt?: Date;
+  /** Set when a paid order is cancelled and the money is sent back */
+  refundId?: string;
+  refundStatus?: string;
+  refundedAt?: Date;
   updatedAt?: Date;
 }
 
@@ -69,7 +73,9 @@ export interface Payment {
   currency: string;
   customerEmail: string;
   paymentMethod?: string;
-  paymentStatus: "paid";
+  paymentStatus: "paid" | "refunded";
+  refundId?: string;
+  refundedAt?: Date;
   createdAt: Date;
 }
 
