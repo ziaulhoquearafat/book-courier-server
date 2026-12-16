@@ -120,9 +120,12 @@ export const updateBook = async (req: Request, res: Response) => {
     updatedAt: new Date(),
   };
 
-  // A librarian may hide (unpublish) their own book, but only an admin can publish
-  if (req.body?.status !== undefined) {
-    if (req.body.status !== "unpublished")
+  // A librarian may hide (unpublish) their own book, but only an admin can
+  // publish it. The edit form sends the book's current status back with
+  // every save, so an unchanged status is simply ignored.
+  const requestedStatus: unknown = req.body?.status;
+  if (requestedStatus !== undefined && requestedStatus !== book.status) {
+    if (requestedStatus !== "unpublished")
       return res
         .status(403)
         .send({ message: "Only an admin can publish a book" });
