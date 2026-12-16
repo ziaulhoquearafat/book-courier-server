@@ -1,9 +1,11 @@
-const { ObjectId } = require("mongodb");
-const { connectDB } = require("../config/db");
-const { isValidId } = require("../utils/helpers");
+import type { Request, Response } from "express";
+import { ObjectId } from "mongodb";
+import { connectDB } from "../config/db";
+import type { OrderStatus } from "../types/models";
+import { isValidId } from "../utils/helpers";
 
 // POST /orders
-const placeOrder = async (req, res) => {
+export const placeOrder = async (req: Request, res: Response) => {
   const { books, orders } = await connectDB();
   // Fields the server sets itself are dropped from the client's body
   const { _id, transactionId, paidAt, updatedAt, ...order } = req.body || {};
@@ -18,7 +20,7 @@ const placeOrder = async (req, res) => {
   const result = await orders.insertOne({
     ...order,
     bookId: order.bookId,
-    userEmail: req.tokenEmail,
+    userEmail: req.tokenEmail as string,
     librarianEmail: book.addedBy,
     bookTitle: book.title,
     bookImage: book.image,
@@ -31,7 +33,7 @@ const placeOrder = async (req, res) => {
 };
 
 // GET /my-orders
-const getMyOrders = async (req, res) => {
+export const getMyOrders = async (req: Request, res: Response) => {
   const { orders } = await connectDB();
   const list = await orders
     .find({ userEmail: req.tokenEmail })
@@ -41,7 +43,7 @@ const getMyOrders = async (req, res) => {
 };
 
 // GET /librarian-orders (librarian)
-const getLibrarianOrders = async (req, res) => {
+export const getLibrarianOrders = async (req: Request, res: Response) => {
   const { orders } = await connectDB();
   try {
     const list = await orders
@@ -56,9 +58,9 @@ const getLibrarianOrders = async (req, res) => {
 };
 
 // PATCH /orders/:id/cancel (user) - only a pending order
-const cancelOrder = async (req, res) => {
+export const cancelOrder = async (req: Request, res: Response) => {
   const { orders } = await connectDB();
-  const id = req.params.id;
+  const id = req.params.id as string;
   const order = await orders.findOne({ _id: new ObjectId(id) });
 
   if (!order) return res.status(404).send({ message: "Order not found" });
@@ -74,8 +76,18 @@ const cancelOrder = async (req, res) => {
   res.send(result);
 };
 
+const ORDER_STATUSES: readonly OrderStatus[] = [
+  "pending",
+  "shipped",
+  "delivered",
+  "cancelled",
+];
+
+const isOrderStatus = (value: unknown): value is OrderStatus =>
+  ORDER_STATUSES.includes(value as OrderStatus);
+
 // Allowed next statuses for each status
-const STATUS_FLOW = {
+const STATUS_FLOW: Record<OrderStatus, OrderStatus[]> = {
   pending: ["shipped", "cancelled"],
   shipped: ["delivered"],
   delivered: [],
@@ -83,12 +95,11 @@ const STATUS_FLOW = {
 };
 
 // PATCH /orders/:id/status (librarian) - only orders of their own books
-const updateOrderStatus = async (req, res) => {
+export const updateOrderStatus = async (req: Request, res: Response) => {
   const { orders } = await connectDB();
-  const id = req.params.id;
-  const { orderStatus } = req.body;
-  const allowed = ["pending", "shipped", "delivered", "cancelled"];
-  if (!allowed.includes(orderStatus))
+  const id = req.params.id as string;
+  const orderStatus: unknown = req.body.orderStatus;
+  if (!isOrderStatus(orderStatus))
     return res.status(400).send({ message: "Invalid status" });
 
   const order = await orders.findOne({ _id: new ObjectId(id) });
@@ -106,12 +117,4 @@ const updateOrderStatus = async (req, res) => {
     { $set: { orderStatus, updatedAt: new Date() } }
   );
   res.send(result);
-};
-
-module.exports = {
-  placeOrder,
-  getMyOrders,
-  getLibrarianOrders,
-  cancelOrder,
-  updateOrderStatus,
 };

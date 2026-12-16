@@ -1,10 +1,10 @@
-const express = require("express");
-const verifyJWT = require("../middlewares/verifyJWT");
-const { verifyAdmin, verifyLibrarian } = require("../middlewares/verifyRole");
-const validateId = require("../middlewares/validateId");
-const books = require("../controllers/books.controller");
+import { Router } from "express";
+import verifyJWT from "../middlewares/verifyJWT";
+import { verifyAdmin, verifyLibrarian } from "../middlewares/verifyRole";
+import validateId from "../middlewares/validateId";
+import * as books from "../controllers/books.controller";
 
-const router = express.Router();
+const router = Router();
 router.param("id", validateId);
 
 // Public
@@ -22,4 +22,4 @@ router.get("/all-books", verifyJWT, verifyAdmin, books.getAllBooks);
 router.patch("/books/:id/status", verifyJWT, verifyAdmin, books.updateBookStatus);
 router.delete("/books/:id", verifyJWT, verifyAdmin, books.deleteBook);
 
-module.exports = router;
+export default router;

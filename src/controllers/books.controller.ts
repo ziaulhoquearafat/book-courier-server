@@ -1,19 +1,21 @@
-const { ObjectId } = require("mongodb");
-const { connectDB } = require("../config/db");
-const { escapeRegex, pickEditableBookFields } = require("../utils/helpers");
+import type { Request, Response } from "express";
+import { ObjectId, type Sort } from "mongodb";
+import { connectDB } from "../config/db";
+import type { Book } from "../types/models";
+import { escapeRegex, pickEditableBookFields } from "../utils/helpers";
 
 // GET /books - published books, with search, sort and optional pagination
-const getPublishedBooks = async (req, res) => {
+export const getPublishedBooks = async (req: Request, res: Response) => {
   const { books } = await connectDB();
   try {
     const { search, sort, page, limit } = req.query;
-    let query = { status: "published" };
+    const query: Record<string, unknown> = { status: "published" };
     if (typeof search === "string" && search.trim()) {
       // Escape the text so it is matched literally, not run as a regex
       const safeSearch = escapeRegex(search.trim().slice(0, 100));
       query.title = { $regex: safeSearch, $options: "i" };
     }
-    let sortOption = {};
+    let sortOption: Sort = {};
     if (sort === "price_asc") sortOption = { price: 1 };
     if (sort === "price_desc") sortOption = { price: -1 };
     if (sort === "newest") sortOption = { createdAt: -1 };
@@ -24,8 +26,8 @@ const getPublishedBooks = async (req, res) => {
       return res.send(list);
     }
 
-    const pageNum = Math.max(1, parseInt(page, 10) || 1);
-    const limitNum = Math.min(50, Math.max(1, parseInt(limit, 10) || 12));
+    const pageNum = Math.max(1, parseInt(String(page), 10) || 1);
+    const limitNum = Math.min(50, Math.max(1, parseInt(String(limit), 10) || 12));
     const [list, total] = await Promise.all([
       books
         .find(query)
@@ -49,7 +51,7 @@ const getPublishedBooks = async (req, res) => {
 };
 
 // GET /books/latest - for the homepage
-const getLatestBooks = async (req, res) => {
+export const getLatestBooks = async (req: Request, res: Response) => {
   const { books } = await connectDB();
   try {
     const list = await books
@@ -64,7 +66,7 @@ const getLatestBooks = async (req, res) => {
 };
 
 // GET /all-books (admin) - including unpublished
-const getAllBooks = async (req, res) => {
+export const getAllBooks = async (req: Request, res: Response) => {
   const { books } = await connectDB();
   try {
     const list = await books.find().toArray();
@@ -76,10 +78,10 @@ const getAllBooks = async (req, res) => {
 };
 
 // GET /books/:id
-const getBookById = async (req, res) => {
+export const getBookById = async (req: Request, res: Response) => {
   const { books } = await connectDB();
   try {
-    const { id } = req.params;
+    const id = req.params.id as string;
     const book = await books.findOne({ _id: new ObjectId(id) });
     if (!book) return res.status(404).send({ message: "Book not found" });
     res.send(book);
@@ -89,12 +91,12 @@ const getBookById = async (req, res) => {
 };
 
 // POST /books (librarian) - always starts unpublished, admin publishes it
-const addBook = async (req, res) => {
+export const addBook = async (req: Request, res: Response) => {
   const { books } = await connectDB();
   const book = pickEditableBookFields(req.body);
   const result = await books.insertOne({
     ...book,
-    addedBy: req.tokenEmail,
+    addedBy: req.tokenEmail as string,
     status: "unpublished",
     ratings: [],
     createdAt: new Date(),
@@ -103,9 +105,9 @@ const addBook = async (req, res) => {
 };
 
 // PATCH /books/:id (librarian) - only their own book
-const updateBook = async (req, res) => {
+export const updateBook = async (req: Request, res: Response) => {
   const { books } = await connectDB();
-  const id = req.params.id;
+  const id = req.params.id as string;
   const book = await books.findOne({ _id: new ObjectId(id) });
   if (!book) return res.status(404).send({ message: "Book not found" });
   if (book.addedBy !== req.tokenEmail)
@@ -113,7 +115,10 @@ const updateBook = async (req, res) => {
       .status(403)
       .send({ message: "You can only edit your own books!" });
 
-  const updates = { ...pickEditableBookFields(req.body), updatedAt: new Date() };
+  const updates: Partial<Book> = {
+    ...pickEditableBookFields(req.body),
+    updatedAt: new Date(),
+  };
 
   // A librarian may hide (unpublish) their own book, but only an admin can publish
   if (req.body?.status !== undefined) {
@@ -131,16 +136,16 @@ const updateBook = async (req, res) => {
 };
 
 // GET /my-books (librarian)
-const getMyBooks = async (req, res) => {
+export const getMyBooks = async (req: Request, res: Response) => {
   const { books } = await connectDB();
   const list = await books.find({ addedBy: req.tokenEmail }).toArray();
   res.send(list);
 };
 
 // DELETE /books/:id (admin)
-const deleteBook = async (req, res) => {
+export const deleteBook = async (req: Request, res: Response) => {
   const { books, orders } = await connectDB();
-  const id = req.params.id;
+  const id = req.params.id as string;
   const result = await books.deleteOne({ _id: new ObjectId(id) });
   // Only remove unpaid orders; paid orders are financial records and stay.
   // Each order already keeps its own copy of the title, image and price.
@@ -152,9 +157,9 @@ const deleteBook = async (req, res) => {
 };
 
 // PATCH /books/:id/status (admin) - publish / unpublish
-const updateBookStatus = async (req, res) => {
+export const updateBookStatus = async (req: Request, res: Response) => {
   const { books } = await connectDB();
-  const id = req.params.id;
+  const id = req.params.id as string;
   const { isPublished } = req.body || {};
   if (typeof isPublished !== "boolean")
     return res.status(400).send({ message: "isPublished must be true or false" });
@@ -168,16 +173,4 @@ const updateBookStatus = async (req, res) => {
     }
   );
   res.send(result);
-};
-
-module.exports = {
-  getPublishedBooks,
-  getLatestBooks,
-  getAllBooks,
-  getBookById,
-  addBook,
-  updateBook,
-  getMyBooks,
-  deleteBook,
-  updateBookStatus,
 };

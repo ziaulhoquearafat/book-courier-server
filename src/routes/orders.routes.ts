@@ -1,10 +1,10 @@
-const express = require("express");
-const verifyJWT = require("../middlewares/verifyJWT");
-const { verifyLibrarian } = require("../middlewares/verifyRole");
-const validateId = require("../middlewares/validateId");
-const orders = require("../controllers/orders.controller");
+import { Router } from "express";
+import verifyJWT from "../middlewares/verifyJWT";
+import { verifyLibrarian } from "../middlewares/verifyRole";
+import validateId from "../middlewares/validateId";
+import * as orders from "../controllers/orders.controller";
 
-const router = express.Router();
+const router = Router();
 router.param("id", validateId);
 
 // User
@@ -16,4 +16,4 @@ router.patch("/orders/:id/cancel", verifyJWT, orders.cancelOrder);
 router.get("/librarian-orders", verifyJWT, verifyLibrarian, orders.getLibrarianOrders);
 router.patch("/orders/:id/status", verifyJWT, verifyLibrarian, orders.updateOrderStatus);
 
-module.exports = router;
+export default router;
