@@ -1,33 +1,35 @@
-const { ObjectId } = require("mongodb");
-const { connectDB } = require("../config/db");
-const { isValidId } = require("../utils/helpers");
+import type { Request, Response } from "express";
+import { ObjectId } from "mongodb";
+import { connectDB } from "../config/db";
+import { isDuplicateKeyError, isValidId } from "../utils/helpers";
 
 // POST /wishlist
-const addToWishlist = async (req, res) => {
+export const addToWishlist = async (req: Request, res: Response) => {
   const { wishlist } = await connectDB();
-  const { bookId } = req.body || {};
+  const bookId: unknown = req.body?.bookId;
   if (!isValidId(bookId))
     return res.status(400).send({ message: "Invalid book id" });
-  const existing = await wishlist.findOne({ userEmail: req.tokenEmail, bookId });
+  const userEmail = req.tokenEmail as string;
+  const existing = await wishlist.findOne({ userEmail, bookId });
   if (existing) return res.send({ message: "Already in wishlist" });
 
   try {
     const result = await wishlist.insertOne({
-      userEmail: req.tokenEmail,
+      userEmail,
       bookId,
       addedAt: new Date(),
     });
     res.send({ success: true, result });
   } catch (err) {
     // Double click: the unique index stops the second insert
-    if (err.code === 11000)
+    if (isDuplicateKeyError(err))
       return res.send({ message: "Already in wishlist" });
     throw err;
   }
 };
 
 // GET /my-wishlist - the user's wishlist with full book details
-const getMyWishlist = async (req, res) => {
+export const getMyWishlist = async (req: Request, res: Response) => {
   const { wishlist, books } = await connectDB();
   const items = await wishlist.find({ userEmail: req.tokenEmail }).toArray();
   // Skip any old entry with a malformed id instead of failing the whole list
@@ -39,13 +41,11 @@ const getMyWishlist = async (req, res) => {
 };
 
 // DELETE /wishlist/:bookId
-const removeFromWishlist = async (req, res) => {
+export const removeFromWishlist = async (req: Request, res: Response) => {
   const { wishlist } = await connectDB();
   const result = await wishlist.deleteOne({
     userEmail: req.tokenEmail,
-    bookId: req.params.bookId,
+    bookId: req.params.bookId as string,
   });
   res.send({ success: true, result });
 };
-
-module.exports = { addToWishlist, getMyWishlist, removeFromWishlist };

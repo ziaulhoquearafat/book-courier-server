@@ -1,10 +1,11 @@
-const { ObjectId } = require("mongodb");
-const { connectDB } = require("../config/db");
-const stripe = require("../config/stripe");
-const { isValidId } = require("../utils/helpers");
+import type { Request, Response } from "express";
+import { ObjectId } from "mongodb";
+import { connectDB } from "../config/db";
+import stripe from "../config/stripe";
+import { isDuplicateKeyError, isValidId } from "../utils/helpers";
 
 // POST /create-checkout-session
-const createCheckoutSession = async (req, res) => {
+export const createCheckoutSession = async (req: Request, res: Response) => {
   const { orders } = await connectDB();
   // Only the order id is taken from the client; price, title etc. come from the DB
   const orderId = String(req.body?.orderId || req.body?._id || "");
@@ -31,7 +32,7 @@ const createCheckoutSession = async (req, res) => {
         price_data: {
           currency: "usd",
           product_data: {
-            name: order.bookTitle,
+            name: order.bookTitle as string,
             ...(order.bookImage && { images: [order.bookImage] }),
           },
           unit_amount: unitAmount,
@@ -40,7 +41,7 @@ const createCheckoutSession = async (req, res) => {
       },
     ],
     mode: "payment",
-    metadata: { orderId: order._id.toString() },
+    metadata: { orderId: String(order._id) },
     customer_email: order.userEmail,
     success_url: `${process.env.CLIENT_DOMAIN}/payment-success?session_id={CHECKOUT_SESSION_ID}`,
     cancel_url: `${process.env.CLIENT_DOMAIN}/dashboard/my-orders`,
@@ -49,9 +50,9 @@ const createCheckoutSession = async (req, res) => {
 };
 
 // POST /verify-payment - called from the payment-success page
-const verifyPayment = async (req, res) => {
+export const verifyPayment = async (req: Request, res: Response) => {
   const { orders, payments } = await connectDB();
-  const { sessionId } = req.body || {};
+  const sessionId: unknown = req.body?.sessionId;
   if (typeof sessionId !== "string" || !sessionId)
     return res.status(400).send({ message: "sessionId is required" });
   const session = await stripe.checkout.sessions.retrieve(sessionId);
@@ -59,7 +60,8 @@ const verifyPayment = async (req, res) => {
     return res.status(400).send({ message: "Payment not completed" });
 
   const orderId = session.metadata?.orderId;
-  const transactionId = session.payment_intent;
+  // payment_intent is an id string unless it was expanded
+  const transactionId = session.payment_intent as string;
   if (!isValidId(orderId))
     return res.status(400).send({ message: "Invalid order in payment session" });
 
@@ -75,8 +77,8 @@ const verifyPayment = async (req, res) => {
     await payments.insertOne({
       orderId,
       transactionId,
-      amount: session.amount_total / 100,
-      currency: session.currency,
+      amount: (session.amount_total ?? 0) / 100,
+      currency: session.currency as string,
       customerEmail: order.userEmail,
       paymentMethod: session.payment_method_types?.[0],
       paymentStatus: "paid",
@@ -84,7 +86,7 @@ const verifyPayment = async (req, res) => {
     });
   } catch (err) {
     // Same payment verified twice at once: the unique index stops the second
-    if (err.code === 11000)
+    if (isDuplicateKeyError(err))
       return res.send({ message: "Payment already verified" });
     throw err;
   }
@@ -105,7 +107,7 @@ const verifyPayment = async (req, res) => {
 };
 
 // GET /my-payments
-const getMyPayments = async (req, res) => {
+export const getMyPayments = async (req: Request, res: Response) => {
   const { payments } = await connectDB();
   const list = await payments
     .find({ customerEmail: req.tokenEmail })
@@ -113,5 +115,3 @@ const getMyPayments = async (req, res) => {
     .toArray();
   res.send(list);
 };
-
-module.exports = { createCheckoutSession, verifyPayment, getMyPayments };

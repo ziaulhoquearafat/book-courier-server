@@ -1,9 +1,10 @@
-const { ObjectId } = require("mongodb");
-const { connectDB } = require("../config/db");
-const { ALLOWED_ROLES } = require("../utils/helpers");
+import type { Request, Response } from "express";
+import { ObjectId } from "mongodb";
+import { connectDB } from "../config/db";
+import { ALLOWED_ROLES, isDuplicateKeyError, isRole } from "../utils/helpers";
 
 // POST /users - create the user on first sign-up / login
-const createUser = async (req, res) => {
+export const createUser = async (req: Request, res: Response) => {
   const { users } = await connectDB();
   const { _id, role, createdAt, ...user } = req.body || {};
   if (typeof user.email !== "string" || !user.email.trim())
@@ -16,22 +17,23 @@ const createUser = async (req, res) => {
   try {
     const result = await users.insertOne({
       ...user,
+      email: user.email,
       role: "user",
       createdAt: new Date(),
     });
     res.send(result);
   } catch (err) {
     // Two sign-up requests at the same moment: the unique index stops the second
-    if (err.code === 11000)
+    if (isDuplicateKeyError(err))
       return res.send({ message: "User already exists", insertedId: null });
     throw err;
   }
 };
 
 // GET /users/:email/role
-const getUserRole = async (req, res) => {
+export const getUserRole = async (req: Request, res: Response) => {
   const { users } = await connectDB();
-  const email = req.params.email;
+  const email = req.params.email as string;
   if (email !== req.tokenEmail)
     return res.status(403).send({ message: "Forbidden" });
   const user = await users.findOne({ email });
@@ -39,9 +41,9 @@ const getUserRole = async (req, res) => {
 };
 
 // PATCH /users/:email - update own profile
-const updateProfile = async (req, res) => {
+export const updateProfile = async (req: Request, res: Response) => {
   const { users } = await connectDB();
-  const email = req.params.email;
+  const email = req.params.email as string;
   if (email !== req.tokenEmail)
     return res.status(403).send({ message: "Forbidden" });
 
@@ -54,31 +56,23 @@ const updateProfile = async (req, res) => {
 };
 
 // GET /users (admin)
-const getAllUsers = async (req, res) => {
+export const getAllUsers = async (req: Request, res: Response) => {
   const { users } = await connectDB();
   const allUsers = await users.find().toArray();
   res.send(allUsers);
 };
 
 // PATCH /users/:id/role (admin)
-const updateUserRole = async (req, res) => {
+export const updateUserRole = async (req: Request, res: Response) => {
   const { users } = await connectDB();
-  const { role } = req.body || {};
-  if (!ALLOWED_ROLES.includes(role))
+  const role: unknown = req.body?.role;
+  if (!isRole(role))
     return res
       .status(400)
       .send({ message: `Role must be one of: ${ALLOWED_ROLES.join(", ")}` });
   const result = await users.updateOne(
-    { _id: new ObjectId(req.params.id) },
+    { _id: new ObjectId(req.params.id as string) },
     { $set: { role } }
   );
   res.send(result);
-};
-
-module.exports = {
-  createUser,
-  getUserRole,
-  updateProfile,
-  getAllUsers,
-  updateUserRole,
 };

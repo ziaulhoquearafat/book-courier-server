@@ -1,11 +1,11 @@
-const express = require("express");
-const verifyJWT = require("../middlewares/verifyJWT");
-const payments = require("../controllers/payments.controller");
+import { Router } from "express";
+import verifyJWT from "../middlewares/verifyJWT";
+import * as payments from "../controllers/payments.controller";
 
-const router = express.Router();
+const router = Router();
 
 router.post("/create-checkout-session", verifyJWT, payments.createCheckoutSession);
 router.post("/verify-payment", verifyJWT, payments.verifyPayment);
 router.get("/my-payments", verifyJWT, payments.getMyPayments);
 
-module.exports = router;
+export default router;
