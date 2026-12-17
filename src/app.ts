@@ -1,6 +1,7 @@
 import express from "express";
 import cors from "cors";
 import routes from "./routes";
+import docsRoutes from "./routes/docs.routes";
 import { errorHandler, notFound } from "./middlewares/errorHandler";
 import { generalLimiter, securityHeaders } from "./middlewares/security";
 
@@ -22,6 +23,7 @@ app.get("/", (req, res) => {
   res.send("Book Courier Server is Running");
 });
 
+app.use(docsRoutes);
 app.use(routes);
 
 app.use(notFound);
