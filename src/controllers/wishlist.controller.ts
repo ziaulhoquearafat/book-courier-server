@@ -1,14 +1,13 @@
 import type { Request, Response } from "express";
 import { ObjectId } from "mongodb";
 import { connectDB } from "../config/db";
+import type { WishlistBody } from "../schemas";
 import { isDuplicateKeyError, isValidId, toBookResponse } from "../utils/helpers";
 
 // POST /wishlist
 export const addToWishlist = async (req: Request, res: Response) => {
   const { wishlist } = await connectDB();
-  const bookId: unknown = req.body?.bookId;
-  if (!isValidId(bookId))
-    return res.status(400).send({ message: "Invalid book id" });
+  const { bookId } = req.body as WishlistBody;
   const userEmail = req.tokenEmail as string;
   const existing = await wishlist.findOne({ userEmail, bookId });
   if (existing) return res.send({ message: "Already in wishlist" });

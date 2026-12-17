@@ -57,7 +57,15 @@ describe("POST /books (librarian)", () => {
     const res = await request(app)
       .post("/books")
       .set(auth(LIB))
-      .send({ title: "T", price: 10, status: "published", addedBy: "evil@test.com", ratings: [{ rating: 5 }] });
+      .send({
+        title: "T",
+        author: "A",
+        price: 10,
+        image: "https://img.test/t.jpg",
+        status: "published",
+        addedBy: "evil@test.com",
+        ratings: [{ rating: 5 }],
+      });
     expect(res.status).toBe(200);
     expect(db.books.docs[0]).toMatchObject({ title: "T", status: "unpublished", addedBy: LIB, ratings: [] });
   });

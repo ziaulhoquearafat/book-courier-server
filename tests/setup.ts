@@ -11,7 +11,7 @@ vi.mock("../src/config/db", async () => {
 
 vi.mock("../src/config/firebase", async () => {
   const { verifyIdToken } = await import("./helpers/mocks.js");
-  return { default: { auth: () => ({ verifyIdToken }) } };
+  return { firebaseAuth: { verifyIdToken } };
 });
 
 vi.mock("../src/config/stripe", async () => {

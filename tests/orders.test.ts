@@ -28,10 +28,11 @@ describe("POST /orders", () => {
   });
 
   it("rejects a malformed, missing or unpublished book", async () => {
-    expect((await request(app).post("/orders").set(auth(USER)).send({ bookId: "nope" })).status).toBe(400);
-    expect((await request(app).post("/orders").set(auth(USER)).send({ bookId: "a".repeat(24) })).status).toBe(404);
+    const delivery = { phone: "017", address: "Dhaka" };
+    expect((await request(app).post("/orders").set(auth(USER)).send({ bookId: "nope", ...delivery })).status).toBe(400);
+    expect((await request(app).post("/orders").set(auth(USER)).send({ bookId: "a".repeat(24), ...delivery })).status).toBe(404);
     const hidden = await addBook({ status: "unpublished" });
-    expect((await request(app).post("/orders").set(auth(USER)).send({ bookId: String(hidden._id) })).status).toBe(400);
+    expect((await request(app).post("/orders").set(auth(USER)).send({ bookId: String(hidden._id), ...delivery })).status).toBe(400);
   });
 });
 

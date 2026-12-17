@@ -1,27 +1,28 @@
 import type { Request, Response } from "express";
 import { ObjectId } from "mongodb";
 import { connectDB } from "../config/db";
-import { ALLOWED_ROLES, isDuplicateKeyError, isRole } from "../utils/helpers";
+import type { CreateUserBody, UpdateProfileBody, UpdateRoleBody } from "../schemas";
+import { isDuplicateKeyError, omitUndefined } from "../utils/helpers";
 
-// POST /users - create the user on first sign-up / login
+// POST /users - create the user on first sign-up / login.
+// The role is always "user"; only an admin can change it.
 export const createUser = async (req: Request, res: Response) => {
   const { users } = await connectDB();
-  const { _id, role, createdAt, photo, ...user } = req.body || {};
-  if (typeof user.email !== "string" || !user.email.trim())
-    return res.status(400).send({ message: "Email is required" });
+  const { email, name, image, photo } = req.body as CreateUserBody;
 
-  const existing = await users.findOne({ email: user.email });
+  const existing = await users.findOne({ email });
   if (existing)
     return res.send({ message: "User already exists", insertedId: null });
 
-  // Google login sends the picture as `photo`, the other forms as `image`;
-  // it is always stored as `image`
-  if (user.image === undefined && typeof photo === "string") user.image = photo;
-
   try {
     const result = await users.insertOne({
-      ...user,
-      email: user.email,
+      email,
+      ...omitUndefined({
+        name: name ?? undefined,
+        // Google login sends the picture as `photo`, the other forms as
+        // `image`; it is always stored as `image`
+        image: image ?? photo ?? undefined,
+      }),
       role: "user",
       createdAt: new Date(),
     });
@@ -51,10 +52,10 @@ export const updateProfile = async (req: Request, res: Response) => {
   if (email !== req.tokenEmail)
     return res.status(403).send({ message: "Forbidden" });
 
-  const { name, image } = req.body;
+  const { name, image } = req.body as UpdateProfileBody;
   const result = await users.updateOne(
     { email },
-    { $set: { name, image, updatedAt: new Date() } }
+    { $set: { ...omitUndefined({ name, image }), updatedAt: new Date() } }
   );
   res.send(result);
 };
@@ -69,11 +70,7 @@ export const getAllUsers = async (req: Request, res: Response) => {
 // PATCH /users/:id/role (admin)
 export const updateUserRole = async (req: Request, res: Response) => {
   const { users } = await connectDB();
-  const role: unknown = req.body?.role;
-  if (!isRole(role))
-    return res
-      .status(400)
-      .send({ message: `Role must be one of: ${ALLOWED_ROLES.join(", ")}` });
+  const { role } = req.body as UpdateRoleBody;
   const result = await users.updateOne(
     { _id: new ObjectId(req.params.id as string) },
     { $set: { role } }

@@ -2,15 +2,16 @@ import type { Request, Response } from "express";
 import { ObjectId } from "mongodb";
 import { connectDB } from "../config/db";
 import stripe from "../config/stripe";
+import type { CheckoutBody, VerifyPaymentBody } from "../schemas";
 import { isDuplicateKeyError, isValidId } from "../utils/helpers";
 
 // POST /create-checkout-session
 export const createCheckoutSession = async (req: Request, res: Response) => {
   const { orders } = await connectDB();
   // Only the order id is taken from the client; price, title etc. come from the DB
-  const orderId = String(req.body?.orderId || req.body?._id || "");
-  if (!ObjectId.isValid(orderId))
-    return res.status(400).send({ message: "Invalid order id" });
+  // MyOrders sends the whole order; only its id is used
+  const body = req.body as CheckoutBody;
+  const orderId = (body.orderId ?? body._id) as string;
 
   const order = await orders.findOne({ _id: new ObjectId(orderId) });
   if (!order) return res.status(404).send({ message: "Order not found" });
@@ -52,9 +53,7 @@ export const createCheckoutSession = async (req: Request, res: Response) => {
 // POST /verify-payment - called from the payment-success page
 export const verifyPayment = async (req: Request, res: Response) => {
   const { orders, payments } = await connectDB();
-  const sessionId: unknown = req.body?.sessionId;
-  if (typeof sessionId !== "string" || !sessionId)
-    return res.status(400).send({ message: "sessionId is required" });
+  const { sessionId } = req.body as VerifyPaymentBody;
   const session = await stripe.checkout.sessions.retrieve(sessionId);
   if (session.payment_status !== "paid")
     return res.status(400).send({ message: "Payment not completed" });

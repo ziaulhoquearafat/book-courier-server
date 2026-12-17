@@ -8,6 +8,8 @@ declare global {
       tokenEmail?: string;
       /** Set by verifyLibrarian: the user's role */
       userRole?: Role;
+      /** Set by validate({ query }): the parsed query string */
+      validatedQuery?: Record<string, unknown>;
     }
   }
 }
