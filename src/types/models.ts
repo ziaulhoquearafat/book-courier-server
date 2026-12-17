@@ -1,11 +1,8 @@
 import type { ObjectId } from "mongodb";
 
 // Shapes of the documents in MongoDB: the fields the server reads or writes.
-//
-// The API does not validate request bodies against a schema yet, so a
-// document can also hold extra fields the client sent (e.g. a book's
-// category or an order's address). They are stored as before but are not
-// typed here. Phase 0 (zod) will define and check them.
+// Request bodies are checked against src/schemas before they get here.
+// Documents saved before that check existed may hold extra fields.
 
 export type Role = "user" | "librarian" | "admin";
 
@@ -35,6 +32,9 @@ export interface Book {
   price?: number;
   image?: string;
   description?: string;
+  category?: string;
+  /** Who listed the book, as the add-book form sends it */
+  seller?: { name?: string | null; email?: string | null; image?: string | null };
   status: BookStatus;
   addedBy: string;
   ratings: Rating[];
@@ -43,12 +43,16 @@ export interface Book {
 }
 
 export type OrderStatus = "pending" | "shipped" | "delivered" | "cancelled";
-export type PaymentStatus = "unpaid" | "paid";
+export type PaymentStatus = "unpaid" | "paid" | "refunded";
 
 export interface Order {
   _id?: ObjectId;
   bookId: string;
   userEmail: string;
+  userName?: string;
+  /** Delivery details from the order form */
+  phone?: string;
+  address?: string;
   librarianEmail: string;
   bookTitle?: string;
   bookImage?: string;
@@ -58,6 +62,10 @@ export interface Order {
   orderDate: Date;
   transactionId?: string;
   paidAt?: Date;
+  /** Set when a paid order is cancelled and the money is sent back */
+  refundId?: string;
+  refundStatus?: string;
+  refundedAt?: Date;
   updatedAt?: Date;
 }
 
@@ -69,7 +77,9 @@ export interface Payment {
   currency: string;
   customerEmail: string;
   paymentMethod?: string;
-  paymentStatus: "paid";
+  paymentStatus: "paid" | "refunded";
+  refundId?: string;
+  refundedAt?: Date;
   createdAt: Date;
 }
 

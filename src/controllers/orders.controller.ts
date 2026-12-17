@@ -2,24 +2,27 @@ import type { Request, Response } from "express";
 import { ObjectId } from "mongodb";
 import { connectDB } from "../config/db";
 import type { OrderStatus } from "../types/models";
-import { isValidId } from "../utils/helpers";
+import type { OrderStatusBody, PlaceOrderBody } from "../schemas";
+import { omitUndefined } from "../utils/helpers";
+import { cancelOrder as cancelOrderWithRefund } from "../services/orderCancellation";
 
 // POST /orders
 export const placeOrder = async (req: Request, res: Response) => {
   const { books, orders } = await connectDB();
-  // Fields the server sets itself are dropped from the client's body
-  const { _id, transactionId, paidAt, updatedAt, ...order } = req.body || {};
-  if (!isValidId(order.bookId))
-    return res.status(400).send({ message: "Invalid book id" });
+  // Only the fields in placeOrderBody arrive here; price, title and the
+  // emails always come from the book and the token
+  const { bookId, phone, address, userName } = req.body as PlaceOrderBody;
 
-  const book = await books.findOne({ _id: new ObjectId(order.bookId) });
+  const book = await books.findOne({ _id: new ObjectId(bookId) });
   if (!book) return res.status(404).send({ message: "Book not found" });
   if (book.status !== "published")
     return res.status(400).send({ message: "This book is not available" });
 
   const result = await orders.insertOne({
-    ...order,
-    bookId: order.bookId,
+    bookId,
+    phone,
+    address,
+    ...omitUndefined({ userName: userName ?? undefined }),
     userEmail: req.tokenEmail as string,
     librarianEmail: book.addedBy,
     bookTitle: book.title,
@@ -57,9 +60,10 @@ export const getLibrarianOrders = async (req: Request, res: Response) => {
   }
 };
 
-// PATCH /orders/:id/cancel (user) - only a pending order
+// PATCH /orders/:id/cancel (user) - only a pending order.
+// A paid order is refunded through Stripe.
 export const cancelOrder = async (req: Request, res: Response) => {
-  const { orders } = await connectDB();
+  const { orders, payments } = await connectDB();
   const id = req.params.id as string;
   const order = await orders.findOne({ _id: new ObjectId(id) });
 
@@ -69,22 +73,9 @@ export const cancelOrder = async (req: Request, res: Response) => {
   if (order.orderStatus !== "pending")
     return res.status(400).send({ message: "Cannot cancel this order!" });
 
-  const result = await orders.updateOne(
-    { _id: new ObjectId(id) },
-    { $set: { orderStatus: "cancelled", updatedAt: new Date() } }
-  );
-  res.send(result);
+  const result = await cancelOrderWithRefund(order, { orders, payments });
+  res.send({ success: true, ...result });
 };
-
-const ORDER_STATUSES: readonly OrderStatus[] = [
-  "pending",
-  "shipped",
-  "delivered",
-  "cancelled",
-];
-
-const isOrderStatus = (value: unknown): value is OrderStatus =>
-  ORDER_STATUSES.includes(value as OrderStatus);
 
 // Allowed next statuses for each status
 const STATUS_FLOW: Record<OrderStatus, OrderStatus[]> = {
@@ -94,13 +85,12 @@ const STATUS_FLOW: Record<OrderStatus, OrderStatus[]> = {
   cancelled: [],
 };
 
-// PATCH /orders/:id/status (librarian) - only orders of their own books
+// PATCH /orders/:id/status (librarian) - only orders of their own books.
+// Cancelling a paid order refunds it.
 export const updateOrderStatus = async (req: Request, res: Response) => {
-  const { orders } = await connectDB();
+  const { orders, payments } = await connectDB();
   const id = req.params.id as string;
-  const orderStatus: unknown = req.body.orderStatus;
-  if (!isOrderStatus(orderStatus))
-    return res.status(400).send({ message: "Invalid status" });
+  const { orderStatus } = req.body as OrderStatusBody;
 
   const order = await orders.findOne({ _id: new ObjectId(id) });
   if (!order) return res.status(404).send({ message: "Order not found" });
@@ -111,6 +101,13 @@ export const updateOrderStatus = async (req: Request, res: Response) => {
     return res.status(400).send({
       message: `Cannot change from ${order.orderStatus} to ${orderStatus}`,
     });
+
+  // Cancelling goes through the same path as a customer cancel, so a paid
+  // order is refunded
+  if (orderStatus === "cancelled") {
+    const cancelled = await cancelOrderWithRefund(order, { orders, payments });
+    return res.send({ success: true, ...cancelled });
+  }
 
   const result = await orders.updateOne(
     { _id: new ObjectId(id) },

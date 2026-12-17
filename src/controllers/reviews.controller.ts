@@ -1,6 +1,7 @@
 import type { Request, Response } from "express";
 import { ObjectId } from "mongodb";
 import { connectDB } from "../config/db";
+import type { ReviewBody } from "../schemas";
 import type { Rating } from "../types/models";
 
 // POST /books/:id/review - only after the user's order was delivered
@@ -8,18 +9,7 @@ export const addReview = async (req: Request, res: Response) => {
   const { books, orders } = await connectDB();
   const bookId = req.params.id as string;
   const userEmail = req.tokenEmail as string;
-  const review: unknown = req.body?.review;
-  const rating = Number(req.body?.rating);
-  if (!Number.isInteger(rating) || rating < 1 || rating > 5)
-    return res
-      .status(400)
-      .send({ message: "Rating must be a whole number from 1 to 5" });
-  if (review !== undefined && typeof review !== "string")
-    return res.status(400).send({ message: "Review must be text" });
-  if (typeof review === "string" && review.length > 2000)
-    return res
-      .status(400)
-      .send({ message: "Review is too long (max 2000 characters)" });
+  const { rating, review } = req.body as ReviewBody;
 
   const order = await orders.findOne({
     bookId,
@@ -36,7 +26,7 @@ export const addReview = async (req: Request, res: Response) => {
   const newRating: Rating = {
     userEmail,
     rating,
-    review: review?.trim() || "",
+    review: review || "",
     date: new Date(),
   };
   const result = await books.updateOne(
